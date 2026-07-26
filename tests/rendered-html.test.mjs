@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { readFile, readdir, stat } from "node:fs/promises";
+import test from "node:test";
+
+test("builds the SeatSpace application shell without starter metadata", async () => {
+  const [layout, page, assets] = await Promise.all([
+    readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readdir(new URL("../dist/client/assets/", import.meta.url)),
+  ]);
+  assert.match(layout, /SeatSpace/);
+  assert.match(layout, /SeatSpace · UWA/i);
+  assert.match(page, /SeatSpaceApp/);
+  assert.ok(assets.some((name) => name.startsWith("seat-space-app-") && name.endsWith(".js")));
+  assert.doesNotMatch(`${layout}\n${page}`, /codex-preview|Your site is taking shape|Starter Project/i);
+});
+
+test("ships the supplied office plan and enables durable storage", async () => {
+  const [hosting, image, builtImage] = await Promise.all([
+    readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
+    stat(new URL("../public/office-floor.png", import.meta.url)),
+    stat(new URL("../dist/client/office-floor.png", import.meta.url)),
+  ]);
+  assert.deepEqual(JSON.parse(hosting), { d1: "DB", r2: null });
+  assert.ok(image.size > 1_000_000, "office floor image should be the full supplied source asset");
+  assert.equal(builtImage.size, image.size);
+});

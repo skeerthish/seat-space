@@ -1,0 +1,10 @@
+services:
+  seatspace:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - seatspace_state:/app/.wrangler
+
+volumes:
+  seatspace_state:
