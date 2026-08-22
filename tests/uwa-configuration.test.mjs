@@ -8,6 +8,9 @@ test("uses a clean UWA workspace seed", async () => {
   assert.match(database, /"Admin", "admin@uwa\.local", "admin"/);
   assert.match(database, /status: "available"/);
   assert.match(database, /monitorCount: 1/);
+  assert.match(database, /"Level 2", 2/);
+  assert.match(database, /\[2\.1, 96\].*\[7\.1, 96\].*\[10\.5, 96\].*\[15\.1, 96\]/s);
+  assert.match(database, /migrateUwaWorkspaceData/);
   assert.doesNotMatch(database, /seed-history|seed-future|INSERT INTO favourite_seats/);
   assert.doesNotMatch(database, /Avery|Maya|Elena|Northstar|Perth Studio/i);
 });
@@ -19,5 +22,6 @@ test("offers both UWA identity paths and analytics to every signed-in role", asy
   assert.match(app, /Continue with Microsoft/);
   assert.match(app, /Continue with SAML SSO/);
   assert.match(app, /Available to all UWA users/);
+  assert.doesNotMatch(app, /Level 3/i);
   assert.doesNotMatch(app, /Northstar|Perth Studio|River House/i);
 });

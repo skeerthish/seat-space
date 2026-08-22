@@ -115,6 +115,7 @@ function seedSeats(): SeedSeat[] {
     [2.1, 65.2], [7.1, 65.2], [10.5, 65.2], [15.1, 65.2],
     [2.1, 79], [7.1, 79], [10.5, 79], [15.1, 79],
     [2.1, 86], [7.1, 86], [10.5, 86], [15.1, 86],
+    [2.1, 96], [7.1, 96], [10.5, 96], [15.1, 96],
   ];
   for (const [x, y] of huddle) push(x, y, "zone-huddle", "collaboration");
 
@@ -132,7 +133,7 @@ async function seedDatabase(db: D1Database) {
     p("INSERT INTO organisations (id,name,slug) VALUES (?,?,?)", ORGANISATION_ID, "The University of Western Australia", "uwa"),
     p("INSERT INTO office_locations (id,organisation_id,name,city,timezone) VALUES (?,?,?,?,?)", LOCATION_ID, ORGANISATION_ID, "Crawley Campus", "Crawley", "Australia/Perth"),
     p("INSERT INTO buildings (id,location_id,name,address) VALUES (?,?,?,?)", BUILDING_ID, LOCATION_ID, "Campus workspace", "Crawley, WA"),
-    p("INSERT INTO floors (id,building_id,name,level,floor_plan_url,map_width,map_height) VALUES (?,?,?,?,?,?,?)", "floor-03", BUILDING_ID, "Level 3", 3, "/office-floor.png", 1808, 860),
+    p("INSERT INTO floors (id,building_id,name,level,floor_plan_url,map_width,map_height) VALUES (?,?,?,?,?,?,?)", "floor-03", BUILDING_ID, "Level 2", 2, "/office-floor.png", 1808, 860),
     p("INSERT INTO users (id,organisation_id,department_id,team_id,name,email,role,avatar_colour,job_title,privacy_mode) VALUES (?,?,?,?,?,?,?,?,?,?)", ADMIN_ID, ORGANISATION_ID, null, null, "Admin", "admin@uwa.local", "admin", "#27348B", "Administrator", "visible"),
     p("INSERT INTO authentication_identities (id,user_id,provider,provider_subject) VALUES (?,?,?,?)", "auth-usr-admin", ADMIN_ID, "development", "admin@uwa.local"),
   );
@@ -191,6 +192,37 @@ async function migrateLegacyDemoData(db: D1Database) {
   ]);
 }
 
+async function migrateUwaWorkspaceData(db: D1Database) {
+  const oldStudioLabels = await db.prepare("SELECT COUNT(*) AS count FROM seats WHERE floor_id='floor-03' AND zone_id='zone-studio' AND label IN ('S-109','S-110','S-111','S-112')").first<{ count: number }>();
+
+  if ((oldStudioLabels?.count ?? 0) > 0) {
+    await db.batch([
+      db.prepare("UPDATE seats SET label='legacy-' || label,updated_at=CURRENT_TIMESTAMP WHERE floor_id='floor-03' AND zone_id='zone-studio' AND label GLOB 'S-[0-9][0-9][0-9]'"),
+      db.prepare("UPDATE seats SET label=printf('S-%03d',CAST(replace(label,'legacy-S-','') AS INTEGER)+4),updated_at=CURRENT_TIMESTAMP WHERE floor_id='floor-03' AND zone_id='zone-studio' AND label GLOB 'legacy-S-[0-9][0-9][0-9]'"),
+    ]);
+  }
+
+  const missingHuddleSeats = [
+    ["seat-huddle-109", "S-109", 2.1],
+    ["seat-huddle-110", "S-110", 7.1],
+    ["seat-huddle-111", "S-111", 10.5],
+    ["seat-huddle-112", "S-112", 15.1],
+  ] as const;
+  const statements: D1PreparedStatement[] = [
+    db.prepare("UPDATE floors SET name='Level 2',level=2,updated_at=CURRENT_TIMESTAMP WHERE id='floor-03'"),
+    db.prepare("UPDATE seats SET monitor_count=1,updated_at=CURRENT_TIMESTAMP WHERE monitor_count<>1"),
+  ];
+  for (const [id, label, x] of missingHuddleSeats) {
+    statements.push(
+      db.prepare("INSERT OR IGNORE INTO seats (id,floor_id,zone_id,label,x,y,status,desk_type,accessible,monitor_count,docking_station,standing_desk,window_seat,quiet_area,power_available,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id, "floor-03", "zone-huddle", label, x, 96, "available", "collaboration", 0, 1, 1, 0, 0, 0, 1, "Height-adjustable ergonomic workstation"),
+      db.prepare("INSERT OR IGNORE INTO seat_amenity_links (seat_id,amenity_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM seats WHERE id=?)").bind(id, "amen-monitor", id),
+      db.prepare("INSERT OR IGNORE INTO seat_amenity_links (seat_id,amenity_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM seats WHERE id=?)").bind(id, "amen-dock", id),
+      db.prepare("INSERT OR IGNORE INTO seat_amenity_links (seat_id,amenity_id) SELECT ?,? WHERE EXISTS (SELECT 1 FROM seats WHERE id=?)").bind(id, "amen-power", id),
+    );
+  }
+  await db.batch(statements);
+}
+
 let initialisationPromise: Promise<D1Database> | null = null;
 
 export async function database() {
@@ -201,6 +233,7 @@ export async function database() {
       await migrateLegacyDemoData(db);
       const row = await db.prepare("SELECT COUNT(*) AS count FROM organisations").first<{ count: number }>();
       if (!row?.count) await seedDatabase(db);
+      await migrateUwaWorkspaceData(db);
       return db;
     })().catch((error) => {
       initialisationPromise = null;

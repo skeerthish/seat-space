@@ -1,6 +1,6 @@
 # SeatSpace
 
-SeatSpace is a full-stack workplace seat-booking application for The University of Western Australia. UWA users can see live date-and-time availability on the supplied Level 3 plan, reserve a seat, manage bookings, find colleagues, view analytics, and report maintenance issues. Administrators can also book for employees, manage seats and roles, change booking policy, export analytics, and inspect an immutable audit trail.
+SeatSpace is a full-stack workplace seat-booking application for The University of Western Australia. UWA users can see live date-and-time availability on the supplied Level 2 plan, reserve a seat, manage bookings, find colleagues, view analytics, and report maintenance issues. Administrators can also book for employees, manage seats and roles, change booking policy, export analytics, and inspect an immutable audit trail.
 
 ## Run locally
 

@@ -131,6 +131,7 @@ export async function DELETE(request: Request) {
     ]);
     return Response.json({ message: `${existing.seatLabel} has been released.` });
   } catch (error) {
-    return jsonError(error);
+    if (error instanceof Response) return Response.json({ error: await readResponseMessage(error) }, { status: error.status });
+    return responseForError(error);
   }
 }

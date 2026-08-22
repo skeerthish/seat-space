@@ -21,7 +21,10 @@ test("ships the supplied office plan and enables durable storage", async () => {
     stat(new URL("../public/office-floor.png", import.meta.url)),
     stat(new URL("../dist/client/office-floor.png", import.meta.url)),
   ]);
-  assert.deepEqual(JSON.parse(hosting), { d1: "DB", r2: null });
+  const hostingConfig = JSON.parse(hosting);
+  assert.equal(hostingConfig.d1, "DB");
+  assert.equal(hostingConfig.r2, null);
+  assert.match(hostingConfig.project_id, /^appgprj_/);
   assert.ok(image.size > 1_000_000, "office floor image should be the full supplied source asset");
   assert.equal(builtImage.size, image.size);
 });
