@@ -8,6 +8,13 @@
       "when": 1785049317578,
       "tag": "0000_typical_roland_deschain",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1787385600000,
+      "tag": "0001_production_hardening",
+      "breakpoints": true
     }
   ]
 }

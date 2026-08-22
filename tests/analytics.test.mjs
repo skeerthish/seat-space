@@ -13,7 +13,7 @@ test("calculates occupancy, duration, no-show and cancellation metrics from book
   ], 10, "2026-07-26");
   assert.equal(result.totalBookings, 3);
   assert.equal(result.uniqueEmployees, 2);
-  assert.equal(result.bookedHours, 15);
+  assert.equal(result.bookedHours, 10);
   assert.equal(result.averageDuration, 5);
   assert.equal(result.noShowRate, 33.3);
   assert.equal(result.cancellationRate, 25);
@@ -26,6 +26,19 @@ test("includes weekends in capacity only when weekend booking is enabled", () =>
   const sevenDay = analyticsFromBookings([], 10, "2026-07-26", true);
   assert.equal(weekdayOnly.reportingDays, 64);
   assert.equal(sevenDay.reportingDays, 90);
+  assert.deepEqual(weekdayOnly.weekdays.map((item) => item.day), ["Mon", "Tue", "Wed", "Thu", "Fri"]);
+  assert.deepEqual(sevenDay.weekdays.map((item) => item.day), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+});
+
+test("excludes no-shows from attended seat-hour utilisation", () => {
+  const result = analyticsFromBookings([
+    row({ status: "completed", startHour: 8, endHour: 13 }),
+    row({ status: "no_show", seatId: "seat-2", userId: "user-2", startHour: 13, endHour: 18 }),
+  ], 10, "2026-07-26");
+  assert.equal(result.totalBookings, 2);
+  assert.equal(result.bookedHours, 5);
+  assert.equal(result.averageDuration, 5);
+  assert.equal(result.noShowRate, 50);
 });
 
 test("calculates seat-hour utilisation across the full business-day reporting window", () => {

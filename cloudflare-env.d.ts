@@ -26,5 +26,16 @@ declare module "cloudflare:workers" {
   export const env: {
     DB: D1Database;
     ASSETS?: Fetcher;
+    ENABLE_DEV_AUTH?: string;
+    RUNTIME_SCHEMA_BOOTSTRAP?: string;
+    MICROSOFT_TENANT_ID?: string;
+    MICROSOFT_CLIENT_ID?: string;
+    MICROSOFT_CLIENT_SECRET?: string;
+    SAML_ENTITY_ID?: string;
+    SAML_METADATA_URL?: string;
+    SAML_PRIVATE_KEY?: string;
+    UWA_ALLOWED_EMAIL_DOMAINS?: string;
+    SEATSPACE_ADMIN_EMAILS?: string;
+    PUBLIC_APP_URL?: string;
   };
 }

@@ -14,6 +14,11 @@ const timestamps = {
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 };
 
+export const applicationMigrations = sqliteTable("application_migrations", {
+  id: text("id").primaryKey(),
+  appliedAt: text("applied_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
 export const organisations = sqliteTable("organisations", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
@@ -104,6 +109,41 @@ export const authenticationIdentities = sqliteTable("authentication_identities",
   lastLoginAt: text("last_login_at"),
   ...timestamps,
 }, (table) => [uniqueIndex("auth_provider_subject_uq").on(table.provider, table.providerSubject)]);
+
+export const sessions = sqliteTable("sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  lastSeenAt: text("last_seen_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  revokedAt: text("revoked_at"),
+}, (table) => [index("session_expiry_idx").on(table.expiresAt, table.revokedAt)]);
+
+export const authTransactions = sqliteTable("auth_transactions", {
+  stateHash: text("state_hash").primaryKey(),
+  provider: text("provider").notNull(),
+  nonce: text("nonce"),
+  codeVerifier: text("code_verifier"),
+  returnTo: text("return_to").notNull().default("/"),
+  expiresAt: text("expires_at").notNull(),
+  consumedAt: text("consumed_at"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [index("auth_transaction_expiry_idx").on(table.expiresAt, table.consumedAt)]);
+
+export const samlRequestCache = sqliteTable("saml_request_cache", {
+  cacheKey: text("cache_key").primaryKey(),
+  value: text("value").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [index("saml_request_expiry_idx").on(table.expiresAt)]);
+
+export const rateLimits = sqliteTable("rate_limits", {
+  bucket: text("bucket").notNull(),
+  keyHash: text("key_hash").notNull(),
+  count: integer("count").notNull(),
+  resetAt: text("reset_at").notNull(),
+}, (table) => [primaryKey({ columns: [table.bucket, table.keyHash] })]);
 
 export const seats = sqliteTable("seats", {
   id: text("id").primaryKey(),
@@ -198,7 +238,16 @@ export const seatBlocks = sqliteTable("seat_blocks", {
   createdBy: text("created_by").notNull().references(() => users.id),
   archivedAt: text("archived_at"),
   ...timestamps,
-});
+}, (table) => [index("seat_block_active_idx").on(table.seatId, table.archivedAt, table.startsOn, table.endsOn)]);
+
+export const seatBlockDays = sqliteTable("seat_block_days", {
+  blockId: text("block_id").notNull().references(() => seatBlocks.id, { onDelete: "cascade" }),
+  seatId: text("seat_id").notNull().references(() => seats.id),
+  blockDate: text("block_date").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.blockId, table.blockDate] }),
+  uniqueIndex("seat_block_day_uq").on(table.seatId, table.blockDate),
+]);
 
 export const maintenanceReports = sqliteTable("maintenance_reports", {
   id: text("id").primaryKey(),
@@ -209,6 +258,12 @@ export const maintenanceReports = sqliteTable("maintenance_reports", {
   resolvedBy: text("resolved_by").references(() => users.id),
   resolvedAt: text("resolved_at"),
   ...timestamps,
+});
+
+export const maintenanceResolutions = sqliteTable("maintenance_resolutions", {
+  reportId: text("report_id").primaryKey().references(() => maintenanceReports.id, { onDelete: "cascade" }),
+  resolvedBy: text("resolved_by").notNull().references(() => users.id),
+  resolvedAt: text("resolved_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 
 export const notifications = sqliteTable("notifications", {
@@ -239,3 +294,9 @@ export const favouriteSeats = sqliteTable("favourite_seats", {
   seatId: text("seat_id").notNull().references(() => seats.id),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [primaryKey({ columns: [table.userId, table.seatId] })]);
+
+export const bookingCancellations = sqliteTable("booking_cancellations", {
+  bookingId: text("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
+  cancelledBy: text("cancelled_by").notNull().references(() => users.id),
+  cancelledAt: text("cancelled_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});

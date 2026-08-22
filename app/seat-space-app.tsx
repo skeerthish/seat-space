@@ -127,7 +127,7 @@ type Analytics = {
   uniqueEmployees: number;
   bookedHours: number;
   reportingDays: number;
-  peakOccupancy: number;
+  peakDailyBookings: number;
   utilisation: number;
   averageDuration: number;
   noShowRate: number;
@@ -157,11 +157,22 @@ type AppData = {
   notifications: { id: string; type: string; title: string; message: string; readAt: string | null; createdAt: string }[];
   analytics: Analytics;
   audit: { id: string; action: string; entityType: string; entityId: string; reason: string | null; createdAt: string; actingUser: string; affectedUser: string | null }[];
+  maintenance: { id: string; seatId: string; seatLabel: string; description: string; status: string; reportedBy: string; reporterName: string; createdAt: string }[];
   overview: { bookedNow: number; capacity: number; available: number; unavailable: number; occupancy: number };
 };
 
 type DevUser = Pick<Viewer, "id" | "name" | "email" | "role" | "jobTitle" | "avatarColour" | "department">;
+type AuthConfig = { microsoft: boolean; saml: boolean; development: boolean };
 type PeriodId = "full" | "morning" | "afternoon" | "custom";
+type ReasonRequest = {
+  title: string;
+  description: string;
+  label: string;
+  placeholder?: string;
+  confirmLabel: string;
+  minLength?: number;
+  submit: (reason: string) => Promise<boolean>;
+};
 
 const PERIODS: Record<Exclude<PeriodId, "custom">, { label: string; start: number; end: number }> = {
   full: { label: "Full day", start: 8, end: 18 },
@@ -261,14 +272,45 @@ function MetricCard({ label, value, detail, icon: Icon, tone = "sage" }: { label
   return <article className="metric-card"><span className={`metric-icon metric-${tone}`}><Icon size={18} /></span><div><p>{label}</p><strong>{value}</strong><span>{detail}</span></div></article>;
 }
 
+function useDialogFocus(containerRef: React.RefObject<HTMLElement | null>, initialRef: React.RefObject<HTMLElement | null>, close: () => void, blocked: boolean) {
+  const closeRef = useRef(close);
+  const blockedRef = useRef(blocked);
+  useEffect(() => { closeRef.current = close; blockedRef.current = blocked; }, [close, blocked]);
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    initialRef.current?.focus();
+    function keyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !blockedRef.current) { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(containerRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? []);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable.at(-1)!;
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+    document.addEventListener("keydown", keyDown);
+    return () => { document.removeEventListener("keydown", keyDown); previous?.focus(); };
+  }, [containerRef, initialRef]);
+}
+
 function LoginScreen({ onLogin }: { onLogin: (user: DevUser) => void }) {
   const [users, setUsers] = useState<DevUser[]>([]);
+  const [config, setConfig] = useState<AuthConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    api<{ users: DevUser[] }>("/api/auth/dev").then((result) => setUsers(result.users)).catch((error: Error) => setNotice(error.message)).finally(() => setLoading(false));
+    const authError = new URLSearchParams(window.location.search).get("auth_error");
+    if (authError) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+    api<AuthConfig>("/api/auth/config").then(async (result) => {
+      if (authError) setNotice(authError);
+      setConfig(result);
+      if (result.development) setUsers((await api<{ users: DevUser[] }>("/api/auth/dev")).users);
+    }).catch((error: Error) => setNotice(error.message)).finally(() => setLoading(false));
   }, []);
 
   async function signIn(user: DevUser) {
@@ -290,7 +332,7 @@ function LoginScreen({ onLogin }: { onLogin: (user: DevUser) => void }) {
       <div className="login-preview" aria-hidden="true">
         <div className="preview-header"><span>Level 2 · Today</span><span className="preview-live"><i /> Live</span></div>
         <div className="preview-plan">
-          <img src="/office-floor.png" alt="" />
+          <img src="/office-floor.webp" alt="" />
           <span className="preview-pin pin-a"><Check size={11} /></span><span className="preview-pin pin-b"><Check size={11} /></span><span className="preview-pin pin-c"><Check size={11} /></span><span className="preview-pin pin-d"><Check size={11} /></span>
         </div>
         <div className="preview-foot"><span><i className="dot available" /> Live availability</span><span><Monitor size={13} /> 1 monitor per seat</span></div>
@@ -302,17 +344,14 @@ function LoginScreen({ onLogin }: { onLogin: (user: DevUser) => void }) {
         <div className="mobile-brand brand"><span className="brand-mark"><MapPin size={19} /></span><span>SeatSpace</span></div>
         <p className="eyebrow">Welcome back</p><h2>Sign in to your workplace</h2><p className="muted">Use your UWA identity to continue.</p>
         <div className="sso-options" aria-label="UWA sign-in options">
-          <button className="microsoft-button" onClick={() => setNotice("Microsoft Entra sign-in is ready to connect once UWA tenant credentials are added.")}><span className="microsoft-grid"><i /><i /><i /><i /></span>Continue with Microsoft</button>
-          <button className="saml-button" onClick={() => setNotice("SAML SSO is ready to connect once UWA identity-provider metadata is added.")}><ShieldCheck size={18} />Continue with SAML SSO</button>
+          <a className={`microsoft-button ${config && !config.microsoft ? "disabled" : ""}`} href="/api/auth/microsoft/start" aria-disabled={config ? !config.microsoft : true} onClick={(event) => { if (!config?.microsoft) { event.preventDefault(); setNotice("Microsoft sign-in needs UWA tenant credentials before it can be used."); } }}><span className="microsoft-grid"><i /><i /><i /><i /></span>Continue with Microsoft</a>
+          <a className={`saml-button ${config && !config.saml ? "disabled" : ""}`} href="/api/auth/saml/start" aria-disabled={config ? !config.saml : true} onClick={(event) => { if (!config?.saml) { event.preventDefault(); setNotice("SAML SSO needs UWA identity-provider metadata before it can be used."); } }}><ShieldCheck size={18} />Continue with SAML SSO</a>
         </div>
-        <div className="divider"><span>Local administrator access</span></div>
         {notice && <div className="inline-notice" role="status"><Info size={16} />{notice}</div>}
-        <div className="dev-accounts" aria-label="Development accounts">
-          {loading ? <div className="login-loading"><LoaderCircle className="spin" size={20} /> Loading local accounts…</div> : users.map((user) => <button key={user.id} className="dev-account" onClick={() => signIn(user)} disabled={Boolean(pending)}>
-            <Avatar name={user.name} colour={user.avatarColour} /><span><strong>{user.name}</strong><small>{user.role === "admin" ? "Administrator" : user.jobTitle}</small></span>{pending === user.id ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}
-          </button>)}
-        </div>
-        <p className="login-help"><LockKeyhole size={14} /> Local development mode · sessions expire after 8 hours</p>
+        {loading && <div className="login-loading"><LoaderCircle className="spin" size={20} /> Checking sign-in availability…</div>}
+        {config?.development && <><div className="divider"><span>Local administrator access</span></div><div className="dev-accounts" aria-label="Development accounts">
+          {users.map((user) => <button key={user.id} className="dev-account" onClick={() => signIn(user)} disabled={Boolean(pending)}><Avatar name={user.name} colour={user.avatarColour} /><span><strong>{user.name}</strong><small>{user.role === "admin" ? "Administrator" : user.jobTitle}</small></span>{pending === user.id ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}</button>)}
+        </div><p className="login-help"><LockKeyhole size={14} /> Local development mode · sessions expire after 8 hours</p></>}
       </div>
     </section>
   </main>;
@@ -385,6 +424,7 @@ function FloorMap({ data, selectedSeatId, setSelectedSeatId, openBooking, toggle
   const [zoom, setZoom] = useState(1);
   const [filters, setFilters] = useState<SeatFilters>({ availableOnly: false, accessible: false, standing: false, dock: false, quiet: false, zone: "all" });
   const mapRef = useRef<HTMLDivElement>(null);
+  const panRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const selected = data.seats.find((seat) => seat.id === selectedSeatId) ?? null;
   const period = periodId === "custom" ? { label: "Custom", start: customHours[0], end: customHours[1] } : PERIODS[periodId];
   const visibleSeats = data.seats.filter((seat) => (!filters.availableOnly || seat.status === "available") && (!filters.accessible || seat.accessible) && (!filters.standing || seat.standingDesk) && (!filters.dock || seat.dockingStation) && (!filters.quiet || seat.quietArea) && (filters.zone === "all" || seat.zoneId === filters.zone));
@@ -405,6 +445,30 @@ function FloorMap({ data, selectedSeatId, setSelectedSeatId, openBooking, toggle
     if (event.key === "ArrowUp") mapRef.current?.scrollBy({ top: -step, behavior: "smooth" });
   }
 
+  function startPan(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== "mouse" || event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
+    const map = mapRef.current;
+    if (!map) return;
+    panRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: map.scrollLeft, top: map.scrollTop };
+    map.setPointerCapture(event.pointerId);
+    map.classList.add("dragging");
+    event.preventDefault();
+  }
+
+  function movePan(event: React.PointerEvent<HTMLDivElement>) {
+    const pan = panRef.current;
+    const map = mapRef.current;
+    if (!pan || !map || pan.pointerId !== event.pointerId) return;
+    map.scrollLeft = pan.left - (event.clientX - pan.x);
+    map.scrollTop = pan.top - (event.clientY - pan.y);
+  }
+
+  function endPan(event: React.PointerEvent<HTMLDivElement>) {
+    if (panRef.current?.pointerId !== event.pointerId) return;
+    panRef.current = null;
+    mapRef.current?.classList.remove("dragging");
+  }
+
   return <div className="map-page">
     <section className="map-toolbar panel">
       <div className="field-group location-field"><label>Office</label><div className="select-like"><Building2 size={16} /><span><strong>{data.location.name}</strong><small>{data.location.building}</small></span></div></div>
@@ -418,7 +482,7 @@ function FloorMap({ data, selectedSeatId, setSelectedSeatId, openBooking, toggle
     {adminMode && <section className="booking-for-banner"><span className="admin-badge"><UserCog size={16} /></span><div><strong>Book on behalf of</strong><p>The employee will be notified and the action will be audited.</p></div><select value={bookingFor} onChange={(event) => setBookingFor(event.target.value)} aria-label="Employee to book for">{data.people.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.department}</option>)}</select>{selectedPerson && <Avatar name={selectedPerson.name} colour={selectedPerson.avatarColour} size="sm" />}</section>}
     <section className={`map-workspace ${selected ? "with-details" : ""}`}>
       <div className="map-card panel"><div className="map-card-header"><div><p className="eyebrow">{data.location.building} · {data.floor.name}</p><h2>{visibleSeats.filter((seat) => seat.status === "available").length} seats available <span>for {period.label.toLowerCase()}</span></h2></div><div className="map-controls"><button className="icon-button" onClick={() => zoomBy(-0.15)} aria-label="Zoom out"><ZoomOut size={17} /></button><span>{Math.round(zoom * 100)}%</span><button className="icon-button" onClick={() => zoomBy(0.15)} aria-label="Zoom in"><ZoomIn size={17} /></button></div></div>
-        <div className="map-scroll" ref={mapRef} tabIndex={0} onKeyDown={mapKeyDown} aria-label={`Interactive ${data.floor.name} seat map. Use arrow keys to pan and plus or minus to zoom.`}>
+        <div className="map-scroll" ref={mapRef} tabIndex={0} onKeyDown={mapKeyDown} onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan} onPointerCancel={endPan} aria-label={`Interactive ${data.floor.name} seat map. Use arrow keys to pan and plus or minus to zoom.`}>
           <div className="map-canvas" style={{ width: `${Math.max(100, zoom * 100)}%` }}><img src={data.floor.floorPlanUrl} alt={`Top-down office floor plan for ${data.floor.name}`} draggable={false} />
             <div className="seat-layer">{visibleSeats.map((seat) => <button key={seat.id} className={`seat-marker status-${seat.status} ${selectedSeatId === seat.id ? "selected" : ""}`} style={{ left: `${seat.x}%`, top: `${seat.y}%` }} onClick={() => setSelectedSeatId(seat.id)} aria-label={`${seat.label}, ${seat.zone}, ${statusCopy[seat.status]}${seat.booking ? `, booked by ${seat.booking.name}` : ""}`} aria-pressed={selectedSeatId === seat.id}>
               {seat.status === "available" ? <span>{seat.label.slice(-2)}</span> : seat.status === "booked" && seat.booking?.name !== "Reserved" ? <span className="marker-initials" style={{ background: seat.booking?.avatarColour }}>{initials(seat.booking?.name ?? "R")}</span> : seat.status === "maintenance" ? <Wrench size={11} /> : seat.status === "blocked" ? <X size={12} /> : <LockKeyhole size={10} />}
@@ -441,17 +505,37 @@ function FloorMap({ data, selectedSeatId, setSelectedSeatId, openBooking, toggle
 
 function BookingDialog({ data, seat, bookingFor, date, periodId, customHours, editing, close, confirm, pending }: { data: AppData; seat: Seat; bookingFor: string; date: string; periodId: PeriodId; customHours: [number, number]; editing?: Booking; close: () => void; confirm: (note: string) => void; pending: boolean }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
   const [note, setNote] = useState(editing?.adminNote ?? "");
   const period = periodId === "custom" ? { label: `${timeLabel(customHours[0])}–${timeLabel(customHours[1])}`, start: customHours[0], end: customHours[1] } : PERIODS[periodId];
   const person = data.people.find((candidate) => candidate.id === (editing?.userId ?? bookingFor)) ?? data.viewer;
-  useEffect(() => closeRef.current?.focus(), []);
-  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target && !pending) close(); }}><section className="modal-card booking-dialog" role="dialog" aria-modal="true" aria-labelledby="booking-dialog-title"><header><div><p className="eyebrow">{editing ? "Modify reservation" : "Review reservation"}</p><h2 id="booking-dialog-title">{seat.label} · {seat.zone}</h2></div><button ref={closeRef} className="icon-button" onClick={close} disabled={pending} aria-label="Close"><X size={19} /></button></header>
+  useDialogFocus(dialogRef, closeRef, close, pending);
+  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target && !pending) close(); }}><section ref={dialogRef} className="modal-card booking-dialog" role="dialog" aria-modal="true" aria-labelledby="booking-dialog-title"><header><div><p className="eyebrow">{editing ? "Modify reservation" : "Review reservation"}</p><h2 id="booking-dialog-title">{seat.label} · {seat.zone}</h2></div><button ref={closeRef} className="icon-button" onClick={close} disabled={pending} aria-label="Close"><X size={19} /></button></header>
     <div className="booking-summary-map"><img src={data.floor.floorPlanUrl} alt="Office plan preview" /><span style={{ left: `${seat.x}%`, top: `${seat.y}%` }}><MapPin size={15} /></span></div>
     <dl className="review-list"><div><dt><Building2 size={16} />Location</dt><dd>{data.location.name}<small>{data.location.building} · {data.floor.name}</small></dd></div><div><dt><CalendarDays size={16} />Date</dt><dd>{readableDate(date)}</dd></div><div><dt><Clock3 size={16} />Time</dt><dd>{period.label}<small>{timeLabel(period.start)} – {timeLabel(period.end)}</small></dd></div>{person.id !== data.viewer.id && <div><dt><UserCog size={16} />Booking for</dt><dd>{person.name}<small>{person.email}</small></dd></div>}</dl>
     {person.id !== data.viewer.id && <label className="dialog-field">Administrative note <span>Optional · visible in the booking record</span><textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} placeholder="Add context for this employee…" /></label>}
     <div className="policy-note"><ShieldCheck size={17} /><p>Protected by UWA’s booking policy. Confirmation is recorded in the audit log.</p></div>
     <footer><button className="secondary-button" onClick={close} disabled={pending}>Back</button><button className="primary-button" onClick={() => confirm(note)} disabled={pending}>{pending ? <><LoaderCircle className="spin" size={17} />Confirming…</> : <><Check size={17} />{editing ? "Save changes" : "Confirm booking"}</>}</button></footer>
   </section></div>;
+}
+
+function ReasonDialog({ request, close }: { request: ReasonRequest; close: () => void }) {
+  const [reason, setReason] = useState("");
+  const [pending, setPending] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const minimum = request.minLength ?? 3;
+  useDialogFocus(dialogRef, inputRef, close, pending);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const value = reason.trim();
+    if (value.length < minimum) return;
+    setPending(true);
+    const succeeded = await request.submit(value).catch(() => false);
+    setPending(false);
+    if (succeeded) close();
+  }
+  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target && !pending) close(); }}><section ref={dialogRef} className="modal-card reason-dialog" role="dialog" aria-modal="true" aria-labelledby="reason-dialog-title" aria-describedby="reason-dialog-description"><header><div><p className="eyebrow">Confirm action</p><h2 id="reason-dialog-title">{request.title}</h2></div><button className="icon-button" onClick={close} disabled={pending} aria-label="Close"><X size={19} /></button></header><form onSubmit={submit}><p id="reason-dialog-description" className="muted">{request.description}</p><label className="dialog-field">{request.label}<span>Required · at least {minimum} characters</span><textarea ref={inputRef} value={reason} onChange={(event) => setReason(event.target.value)} minLength={minimum} maxLength={500} required placeholder={request.placeholder} /></label><footer><button type="button" className="secondary-button" onClick={close} disabled={pending}>Back</button><button className="primary-button" disabled={pending || reason.trim().length < minimum}>{pending ? <><LoaderCircle className="spin" size={17} />Working…</> : request.confirmLabel}</button></footer></form></section></div>;
 }
 
 function MyBookings({ data, setView, modify, cancel }: { data: AppData; setView: (view: View) => void; modify: (booking: Booking) => void; cancel: (booking: Booking) => void }) {
@@ -490,64 +574,63 @@ function Notifications({ data, markRead }: { data: AppData; markRead: () => void
 function AdminOverview({ data, setView, startAdminBooking }: { data: AppData; setView: (view: View) => void; startAdminBooking: () => void }) {
   const highDays = [...data.analytics.trend].filter((day) => day.bookings > 0).sort((a, b) => b.bookings - a.bookings).slice(0, 3);
   return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Workplace operations</p><h2>Admin overview</h2><p>Live capacity, demand and operational activity across {data.location.name}.</p></div>{data.viewer.role === "admin" && <button className="primary-button" onClick={startAdminBooking}><UserCog size={17} />Book for employee</button>}</section>
-    <section className="metrics-grid"><MetricCard label="Bookings today" value={data.overview.bookedNow} detail={`${data.overview.occupancy}% of floor capacity`} icon={CalendarCheck} tone="coral" /><MetricCard label="Available now" value={data.overview.available} detail={`${data.overview.capacity} total seats`} icon={CheckCircle2} tone="sage" /><MetricCard label="Peak daily bookings" value={data.analytics.peakOccupancy} detail="Trailing 90 days" icon={TrendingUp} tone="blue" /><MetricCard label="Seats offline" value={data.overview.unavailable} detail="Blocked or maintenance" icon={Wrench} tone="amber" /></section>
+    <section className="metrics-grid"><MetricCard label="Bookings today" value={data.overview.bookedNow} detail={`${data.overview.occupancy}% of floor capacity`} icon={CalendarCheck} tone="coral" /><MetricCard label="Available now" value={data.overview.available} detail={`${data.overview.capacity} total seats`} icon={CheckCircle2} tone="sage" /><MetricCard label="Peak daily bookings" value={data.analytics.peakDailyBookings} detail="Trailing 90 days" icon={TrendingUp} tone="blue" /><MetricCard label="Seats offline" value={data.overview.unavailable} detail="Blocked or maintenance" icon={Wrench} tone="amber" /></section>
     <section className="admin-dashboard-grid"><article className="panel quick-actions"><div className="panel-heading"><div><p className="eyebrow">Quick actions</p><h3>Run the workplace</h3></div></div><div className="quick-action-grid">{data.viewer.role === "admin" && <button onClick={startAdminBooking}><span><UserCog size={18} /></span><strong>Book for employee</strong><small>Create an attributed reservation</small></button>}<button onClick={() => setView("admin-seats")}><span><Wrench size={18} /></span><strong>Block a seat</strong><small>Maintenance or events</small></button><button onClick={() => setView("admin-bookings")}><span><ClipboardList size={18} /></span><strong>All bookings</strong><small>Search and manage records</small></button><button onClick={() => setView("analytics")}><span><Download size={18} /></span><strong>Export analytics</strong><small>Download booking data</small></button></div></article>
-      <article className="panel demand-card"><div className="panel-heading"><div><p className="eyebrow">Recent demand</p><h3>Highest occupancy days</h3></div><TrendingUp size={18} className="accent-icon" /></div>{highDays.length ? <div className="demand-list">{highDays.map((day, index) => <div key={day.date}><span className="rank">{index + 1}</span><span><strong>{readableDate(day.date)}</strong><small>{day.bookings} bookings</small></span><div className="demand-bar"><i style={{ width: `${(day.bookings / Math.max(1, data.analytics.peakOccupancy)) * 100}%` }} /></div></div>)}</div> : <EmptyState icon={TrendingUp} title="No recent demand" copy="Booking activity will appear here automatically." />}</article>
+      <article className="panel demand-card"><div className="panel-heading"><div><p className="eyebrow">Recent demand</p><h3>Highest booking days</h3></div><TrendingUp size={18} className="accent-icon" /></div>{highDays.length ? <div className="demand-list">{highDays.map((day, index) => <div key={day.date}><span className="rank">{index + 1}</span><span><strong>{readableDate(day.date)}</strong><small>{day.bookings} bookings</small></span><div className="demand-bar"><i style={{ width: `${(day.bookings / Math.max(1, data.analytics.peakDailyBookings)) * 100}%` }} /></div></div>)}</div> : <EmptyState icon={TrendingUp} title="No recent demand" copy="Booking activity will appear here automatically." />}</article>
     </section>
     <section className="content-grid two-one"><article className="panel"><div className="panel-heading"><div><p className="eyebrow">Recent activity</p><h3>Administrative audit trail</h3></div><button className="text-button" onClick={() => setView("audit")}>Full log <ChevronRight size={15} /></button></div>{data.audit.length ? <div className="activity-list">{data.audit.slice(0, 5).map((item) => <div key={item.id}><span className="activity-dot" /><div><p><strong>{item.actingUser}</strong> {item.action.replaceAll(".", " ")}</p><small>{item.entityType} · {readableDateTime(item.createdAt)}</small></div></div>)}</div> : <EmptyState icon={Activity} title="No administrative activity" copy="Audited changes will appear here." />}</article><article className="panel"><div className="panel-heading"><div><p className="eyebrow">Space signal</p><h3>Zone usage</h3></div></div>{data.analytics.zoneUtilisation.length ? <div className="zone-bars">{data.analytics.zoneUtilisation.slice(0, 4).map((zone) => <div key={zone.zone}><span><strong>{zone.zone}</strong><small>{zone.bookings}</small></span><div><i style={{ width: `${zone.share}%` }} /></div></div>)}</div> : <EmptyState icon={BarChart3} title="No zone activity" copy="Zone usage will populate after bookings are made." />}</article></section>
   </div>;
 }
 
-function AdminBookings({ data, cancel, startAdminBooking }: { data: AppData; cancel: (booking: Booking) => void; startAdminBooking: () => void }) {
+function AdminBookings({ data, cancel, startAdminBooking, runAction, requestReason }: { data: AppData; cancel: (booking: Booking) => void; startAdminBooking: () => void; runAction: (body: object) => Promise<boolean>; requestReason: (request: ReasonRequest) => void }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const rows = data.allBookings.filter((booking) => (status === "all" || booking.status === status) && `${booking.userName} ${booking.email} ${booking.seatLabel} ${booking.zone} ${booking.creatorName}`.toLowerCase().includes(query.toLowerCase()));
-  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Booking operations</p><h2>All bookings</h2><p>Search, review and manage reservations across the office.</p></div><button className="primary-button" onClick={startAdminBooking}><Plus size={17} />Create booking</button></section>
-    <section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee, email, seat, zone or creator" /></div><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="no_show">No show</option></select><a className="secondary-button" href={`/api/export?from=2000-01-01&to=2999-12-31`}><Download size={15} />Export CSV</a></div>
-      <div className="responsive-table"><table><thead><tr><th>Employee</th><th>Reservation</th><th>Date & time</th><th>Status</th><th>Created by</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.slice(0, 100).map((booking) => <tr key={booking.id}><td><div className="table-person"><Avatar name={booking.userName} colour={data.people.find((person) => person.id === booking.userId)?.avatarColour ?? "#587D78"} size="sm" /><span><strong>{booking.userName}</strong><small>{booking.email}</small></span></div></td><td><strong>{booking.seatLabel}</strong><small>{booking.zone}</small></td><td><strong>{readableDate(booking.bookingDate, true)}</strong><small>{booking.period} · {timeLabel(booking.startHour)}–{timeLabel(booking.endHour)}</small></td><td><Tag tone={booking.status === "confirmed" ? "success" : booking.status === "cancelled" ? "neutral" : booking.status === "no_show" ? "warning" : "blue"}>{booking.status.replace("_", " ")}</Tag></td><td><strong>{booking.creatorName}</strong>{booking.createdBy !== booking.userId && <small>On behalf</small>}</td><td>{booking.status === "confirmed" && data.viewer.role === "admin" && <button className="icon-button danger-icon" onClick={() => cancel(booking)} aria-label={`Cancel ${booking.userName}'s booking`}><Trash2 size={15} /></button>}</td></tr>)}</tbody></table></div>{!rows.length && <EmptyState icon={ClipboardList} title="No bookings match" copy="Try removing a search term or status filter." />}
+  function updateStatus(booking: Booking, nextStatus: "completed" | "no_show") {
+    requestReason({ title: `Mark ${booking.seatLabel} ${nextStatus.replace("_", " ")}`, description: `${booking.userName} · ${readableDate(booking.bookingDate)} · ${booking.period}. This correction immediately changes workplace analytics.`, label: "Reason for classification", placeholder: nextStatus === "no_show" ? "Attendance check or employee confirmation" : "Attendance verified or correction", confirmLabel: nextStatus === "no_show" ? "Mark no-show" : "Mark completed", submit: (reason) => runAction({ action: "booking.status", bookingId: booking.id, status: nextStatus, reason }) });
+  }
+  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Booking operations</p><h2>All bookings</h2><p>Search, review and manage reservations across the office.</p></div>{data.viewer.role === "admin" && <button className="primary-button" onClick={startAdminBooking}><Plus size={17} />Create booking</button>}</section>
+    <section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee, email, seat, zone or creator" aria-label="Search all bookings" /></div><select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter bookings by status"><option value="all">All statuses</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="no_show">No show</option></select><a className="secondary-button" href={`/api/export?from=2000-01-01&to=2999-12-31`}><Download size={15} />Export CSV</a></div>
+      <div className="responsive-table"><table><thead><tr><th>Employee</th><th>Reservation</th><th>Date & time</th><th>Status</th><th>Created by</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.slice(0, 100).map((booking) => <tr key={booking.id}><td><div className="table-person"><Avatar name={booking.userName} colour={data.people.find((person) => person.id === booking.userId)?.avatarColour ?? "#587D78"} size="sm" /><span><strong>{booking.userName}</strong><small>{booking.email}</small></span></div></td><td><strong>{booking.seatLabel}</strong><small>{booking.zone}</small></td><td><strong>{readableDate(booking.bookingDate, true)}</strong><small>{booking.period} · {timeLabel(booking.startHour)}–{timeLabel(booking.endHour)}</small></td><td><Tag tone={booking.status === "confirmed" ? "success" : booking.status === "cancelled" ? "neutral" : booking.status === "no_show" ? "warning" : "blue"}>{booking.status.replace("_", " ")}</Tag></td><td><strong>{booking.creatorName}</strong>{booking.createdBy !== booking.userId && <small>On behalf</small>}</td><td><div className="row-actions compact-actions">{["confirmed", "completed"].includes(booking.status) && booking.bookingDate <= data.today && <button className="secondary-button small-button" onClick={() => updateStatus(booking, "no_show")}>No-show</button>}{booking.status === "no_show" && <button className="secondary-button small-button" onClick={() => updateStatus(booking, "completed")}>Completed</button>}{booking.status === "confirmed" && data.viewer.role === "admin" && <button className="icon-button danger-icon" onClick={() => cancel(booking)} aria-label={`Cancel ${booking.userName}'s booking`}><Trash2 size={15} /></button>}</div></td></tr>)}</tbody></table></div>{!rows.length && <EmptyState icon={ClipboardList} title="No bookings match" copy="Try removing a search term or status filter." />}
     </section>
   </div>;
 }
 
-function SeatManagement({ data, runAction, setSelectedSeatId, setView }: { data: AppData; runAction: (body: object) => Promise<void>; setSelectedSeatId: (id: string) => void; setView: (view: View) => void }) {
+function SeatManagement({ data, runAction, requestReason, setSelectedSeatId, setView }: { data: AppData; runAction: (body: object) => Promise<boolean>; requestReason: (request: ReasonRequest) => void; setSelectedSeatId: (id: string) => void; setView: (view: View) => void }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [pending, setPending] = useState<string | null>(null);
   const rows = data.seats.filter((seat) => (status === "all" || seat.status === status) && `${seat.label} ${seat.zone} ${seat.deskType}`.toLowerCase().includes(query.toLowerCase()));
-  async function changeStatus(seat: Seat, nextStatus: string) {
-    const reason = window.prompt(`Reason for changing ${seat.label} to ${nextStatus}:`);
-    if (!reason?.trim()) return;
-    setPending(seat.id);
-    await runAction({ action: "seat.status", seatId: seat.id, status: nextStatus, reason }).finally(() => setPending(null));
+  function changeStatus(seat: Seat, nextStatus: string) {
+    requestReason({ title: `Change ${seat.label} to ${statusCopy[nextStatus as Seat["status"]]}`, description: "This immediately changes whether employees can reserve the seat. Future booking conflicts are blocked by the server.", label: "Reason for change", placeholder: "Equipment issue, allocation change, or other context", confirmLabel: "Change status", submit: async (reason) => { setPending(seat.id); return runAction({ action: "seat.status", seatId: seat.id, status: nextStatus, reason }).finally(() => setPending(null)); } });
   }
-  async function block(seat: Seat) {
-    const reason = window.prompt(`Why should ${seat.label} be blocked?`);
-    if (!reason?.trim()) return;
-    setPending(seat.id);
-    await runAction({ action: "seat.block", seatId: seat.id, startsOn: data.selectedDate, endsOn: data.selectedDate, reason }).finally(() => setPending(null));
+  function changeBlock(seat: Seat) {
+    const unblock = seat.status === "blocked";
+    requestReason({ title: `${unblock ? "Unblock" : "Block"} ${seat.label}`, description: unblock ? `Remove the active block for ${readableDate(data.selectedDate)}.` : `Prevent bookings on ${readableDate(data.selectedDate)}. Existing confirmed bookings must be moved or cancelled first.`, label: unblock ? "Reason for unblocking" : "Reason for block", placeholder: unblock ? "Issue resolved or space reopened" : "Maintenance, event, or operational reason", confirmLabel: unblock ? "Unblock seat" : "Block seat", submit: async (reason) => { setPending(seat.id); return runAction(unblock ? { action: "seat.unblock", seatId: seat.id, date: data.selectedDate, reason } : { action: "seat.block", seatId: seat.id, startsOn: data.selectedDate, endsOn: data.selectedDate, reason }).finally(() => setPending(null)); } });
+  }
+  function resolveMaintenance(report: AppData["maintenance"][number]) {
+    requestReason({ title: `Resolve ${report.seatLabel} report`, description: report.description, label: "Resolution note", placeholder: "Describe what was checked or repaired", confirmLabel: "Resolve report", submit: async (reason) => { setPending(report.id); return runAction({ action: "maintenance.resolve", reportId: report.id, reason }).finally(() => setPending(null)); } });
   }
   return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Floor operations</p><h2>Seat management</h2><p>Availability, maintenance, equipment and booking blocks.</p></div><button className="secondary-button" onClick={() => setView("map")}><MapIcon size={16} />Open floor map</button></section>
     <section className="metrics-grid compact-metrics"><MetricCard label="Total seats" value={data.overview.capacity} detail={`${data.floor.name} inventory`} icon={MapPin} /><MetricCard label="Available" value={data.seats.filter((seat) => seat.status === "available").length} detail="Ready to book" icon={CheckCircle2} /><MetricCard label="Maintenance" value={data.seats.filter((seat) => seat.status === "maintenance").length} detail="Requires attention" icon={Wrench} tone="amber" /><MetricCard label="Blocked" value={data.seats.filter((seat) => seat.status === "blocked").length} detail={`On ${readableDate(data.selectedDate, true)}`} icon={LockKeyhole} tone="coral" /></section>
-    <section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search seat or zone" /></div><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option>{Object.entries(statusCopy).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="responsive-table"><table><thead><tr><th>Seat</th><th>Zone</th><th>Equipment</th><th>Status</th><th>Controls</th></tr></thead><tbody>{rows.slice(0, 100).map((seat) => <tr key={seat.id}><td><button className="seat-link" onClick={() => { setSelectedSeatId(seat.id); setView("map"); }}><span className="mini-seat">{seat.label.slice(-2)}</span><strong>{seat.label}</strong></button></td><td><strong>{seat.zone}</strong><small>{seat.deskType}</small></td><td><div className="equipment-tags"><Tag>{seat.monitorCount} monitor{seat.monitorCount > 1 ? "s" : ""}</Tag>{seat.dockingStation && <Tag>Dock</Tag>}{seat.standingDesk && <Tag>Standing</Tag>}{seat.accessible && <Tag>Accessible</Tag>}</div></td><td><Tag tone={seat.status === "available" ? "success" : seat.status === "booked" ? "blue" : "warning"}>{statusCopy[seat.status]}</Tag></td><td><div className="inline-controls"><select disabled={pending === seat.id || seat.status === "booked" || seat.status === "blocked"} value={["booked", "blocked"].includes(seat.status) ? "available" : seat.status} onChange={(event) => changeStatus(seat, event.target.value)} aria-label={`Status for ${seat.label}`}><option value="available">Available</option><option value="unavailable">Unavailable</option><option value="maintenance">Maintenance</option><option value="assigned">Assigned</option></select><button className="secondary-button small-button" disabled={pending === seat.id} onClick={() => block(seat)}>{pending === seat.id ? <LoaderCircle className="spin" size={14} /> : <LockKeyhole size={14} />}Block</button></div></td></tr>)}</tbody></table></div></section>
+    <section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search seat or zone" aria-label="Search seats" /></div><select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter seats by status"><option value="all">All statuses</option>{Object.entries(statusCopy).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="responsive-table"><table><thead><tr><th>Seat</th><th>Zone</th><th>Equipment</th><th>Status</th><th>Controls</th></tr></thead><tbody>{rows.slice(0, 100).map((seat) => <tr key={seat.id}><td><button className="seat-link" onClick={() => { setSelectedSeatId(seat.id); setView("map"); }}><span className="mini-seat">{seat.label.slice(-2)}</span><strong>{seat.label}</strong></button></td><td><strong>{seat.zone}</strong><small>{seat.deskType}</small></td><td><div className="equipment-tags"><Tag>{seat.monitorCount} monitor{seat.monitorCount > 1 ? "s" : ""}</Tag>{seat.dockingStation && <Tag>Dock</Tag>}{seat.standingDesk && <Tag>Standing</Tag>}{seat.accessible && <Tag>Accessible</Tag>}</div></td><td><Tag tone={seat.status === "available" ? "success" : seat.status === "booked" ? "blue" : "warning"}>{statusCopy[seat.status]}</Tag></td><td><div className="inline-controls"><select disabled={pending === seat.id || seat.status === "booked" || seat.status === "blocked"} value={["booked", "blocked"].includes(seat.status) ? "available" : seat.status} onChange={(event) => changeStatus(seat, event.target.value)} aria-label={`Status for ${seat.label}`}><option value="available">Available</option><option value="unavailable">Unavailable</option><option value="maintenance">Maintenance</option><option value="assigned">Assigned</option></select><button className="secondary-button small-button" disabled={pending === seat.id || seat.status === "booked"} onClick={() => changeBlock(seat)}>{pending === seat.id ? <LoaderCircle className="spin" size={14} /> : seat.status === "blocked" ? <CheckCircle2 size={14} /> : <LockKeyhole size={14} />}{seat.status === "blocked" ? "Unblock" : "Block"}</button></div></td></tr>)}</tbody></table></div></section>
+    <section className="panel data-panel"><div className="panel-heading padded-heading"><div><p className="eyebrow">Reported issues</p><h3>Open maintenance reports</h3></div><Tag tone={data.maintenance.length ? "warning" : "success"}>{data.maintenance.length} open</Tag></div>{data.maintenance.length ? <div className="responsive-table"><table><thead><tr><th>Seat</th><th>Issue</th><th>Reported by</th><th>Received</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{data.maintenance.map((report) => <tr key={report.id}><td><strong>{report.seatLabel}</strong></td><td><span className="wrap-cell">{report.description}</span></td><td><strong>{report.reporterName}</strong></td><td>{readableDateTime(report.createdAt)}</td><td><button className="secondary-button small-button" disabled={pending === report.id} onClick={() => resolveMaintenance(report)}>{pending === report.id ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />}Resolve</button></td></tr>)}</tbody></table></div> : <EmptyState icon={CheckCircle2} title="No open maintenance reports" copy="New employee reports will appear here." />}</section>
   </div>;
 }
 
-function PeopleAdmin({ data, runAction }: { data: AppData; runAction: (body: object) => Promise<void> }) {
+function PeopleAdmin({ data, runAction, requestReason }: { data: AppData; runAction: (body: object) => Promise<boolean>; requestReason: (request: ReasonRequest) => void }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const people = data.people.filter((person) => `${person.name} ${person.email} ${person.department} ${person.role}`.toLowerCase().includes(query.toLowerCase()));
-  async function setRole(person: Person, role: Role) {
+  function setRole(person: Person, role: Role) {
     if (role === person.role) return;
-    const reason = window.prompt(`Reason for changing ${person.name} to ${role.replace("_", " ")}:`);
-    if (!reason?.trim()) return;
-    setPending(person.id); await runAction({ action: "employee.role", userId: person.id, role, reason }).finally(() => setPending(null));
+    requestReason({ title: `Change ${person.name}’s role`, description: `Assign the ${role.replace("_", " ")} role. This changes access immediately and is recorded in the audit log.`, label: "Reason for role change", confirmLabel: "Change role", submit: async (reason) => { setPending(person.id); return runAction({ action: "employee.role", userId: person.id, role, reason }).finally(() => setPending(null)); } });
   }
-  async function toggleDisabled(person: Person) {
-    const reason = window.prompt(`Reason for ${person.disabledAt ? "enabling" : "disabling"} ${person.name}:`);
-    if (!reason?.trim()) return;
-    setPending(person.id); await runAction({ action: "employee.disabled", userId: person.id, disabled: !person.disabledAt, reason }).finally(() => setPending(null));
+  function toggleDisabled(person: Person) {
+    const disabled = !person.disabledAt;
+    requestReason({ title: `${disabled ? "Disable" : "Enable"} ${person.name}`, description: disabled ? "This blocks future sign-ins immediately. Existing bookings remain visible for operational follow-up." : "This restores the account’s ability to sign in.", label: `Reason for ${disabled ? "disabling" : "enabling"}`, confirmLabel: disabled ? "Disable account" : "Enable account", submit: async (reason) => { setPending(person.id); return runAction({ action: "employee.disabled", userId: person.id, disabled, reason }).finally(() => setPending(null)); } });
   }
-  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Directory controls</p><h2>People & roles</h2><p>Manage UWA directory accounts and role assignments.</p></div><Tag tone="blue"><ShieldCheck size={14} />Microsoft + SAML ready</Tag></section><section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people, email or department" /></div></div><div className="responsive-table"><table><thead><tr><th>Employee</th><th>Department</th><th>Role</th><th>Today</th><th>Account</th></tr></thead><tbody>{people.map((person) => <tr key={person.id}><td><div className="table-person"><Avatar name={person.name} colour={person.avatarColour} size="sm" /><span><strong>{person.name}</strong><small>{person.email}</small></span></div></td><td><strong>{person.department}</strong><small>{person.team}</small></td><td><select value={person.role} disabled={pending === person.id || person.id === data.viewer.id} onChange={(event) => setRole(person, event.target.value as Role)} aria-label={`Role for ${person.name}`}><option value="employee">Employee</option><option value="workplace_manager">Workplace manager</option><option value="admin">Administrator</option></select></td><td>{person.booking && !person.booking.private ? <Tag tone="success">{person.booking.seatLabel}</Tag> : <span className="muted">—</span>}</td><td><button className={person.disabledAt ? "secondary-button small-button" : "danger-text"} disabled={pending === person.id || person.id === data.viewer.id} onClick={() => toggleDisabled(person)}>{pending === person.id ? <LoaderCircle className="spin" size={14} /> : person.disabledAt ? "Enable" : "Disable"}</button></td></tr>)}</tbody></table></div></section></div>;
+  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Directory controls</p><h2>People & roles</h2><p>Manage UWA directory accounts and role assignments.</p></div><Tag tone="blue"><ShieldCheck size={14} />Microsoft + SAML</Tag></section><section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people, email or department" aria-label="Search people" /></div></div><div className="responsive-table"><table><thead><tr><th>Employee</th><th>Department</th><th>Role</th><th>Today</th><th>Account</th></tr></thead><tbody>{people.map((person) => <tr key={person.id}><td><div className="table-person"><Avatar name={person.name} colour={person.avatarColour} size="sm" /><span><strong>{person.name}</strong><small>{person.email}</small></span></div></td><td><strong>{person.department ?? "—"}</strong><small>{person.team ?? "No team assigned"}</small></td><td><select value={person.role} disabled={pending === person.id || person.id === data.viewer.id} onChange={(event) => setRole(person, event.target.value as Role)} aria-label={`Role for ${person.name}`}><option value="employee">Employee</option><option value="workplace_manager">Workplace manager</option><option value="admin">Administrator</option></select></td><td>{person.booking && !person.booking.private ? <Tag tone="success">{person.booking.seatLabel}</Tag> : <span className="muted">—</span>}</td><td><button className={person.disabledAt ? "secondary-button small-button" : "danger-text"} disabled={pending === person.id || person.id === data.viewer.id} onClick={() => toggleDisabled(person)}>{pending === person.id ? <LoaderCircle className="spin" size={14} /> : person.disabledAt ? "Enable" : "Disable"}</button></td></tr>)}</tbody></table></div></section></div>;
 }
 
 function AnalyticsView({ data }: { data: AppData }) {
@@ -557,18 +640,19 @@ function AnalyticsView({ data }: { data: AppData }) {
   const maxTrend = Math.max(1, ...data.analytics.trend.map((item) => item.bookings));
   const noAnalytics = <EmptyState icon={BarChart3} title="No booking activity yet" copy="Charts will populate automatically as confirmed bookings enter the 90-day reporting window." />;
   return <div className="page-stack print-surface"><section className="page-intro"><div><p className="eyebrow">Space intelligence</p><h2>Workplace analytics</h2><p>Available to all UWA users and calculated from the trailing 90-day booking ledger.</p></div><div className="analytics-controls"><button className="secondary-button" onClick={() => window.print()}><ClipboardList size={15} />Print</button>{isManager(data.viewer.role) && <a className="primary-button" href={`/api/export?from=2000-01-01&to=${data.today}`}><Download size={15} />Export CSV</a>}</div></section>
-    <section className="metrics-grid"><MetricCard label="Total bookings" value={data.analytics.totalBookings} detail="Last 90 calendar days" icon={CalendarCheck} tone="coral" /><MetricCard label="Unique employees" value={data.analytics.uniqueEmployees} detail={`${data.people.length} active profiles`} icon={Users} tone="sage" /><MetricCard label="Booked seat-hours" value={data.analytics.bookedHours} detail={`${data.analytics.averageDuration}h average duration`} icon={Clock3} tone="blue" /><MetricCard label="Seat-hour utilisation" value={`${data.analytics.utilisation}%`} detail={`${data.analytics.reportingDays} business days measured`} icon={Activity} tone="amber" /></section>
+    <section className="metrics-grid"><MetricCard label="Total bookings" value={data.analytics.totalBookings} detail="Last 90 calendar days" icon={CalendarCheck} tone="coral" /><MetricCard label="Unique employees" value={data.analytics.uniqueEmployees} detail={`${data.people.length} active profiles`} icon={Users} tone="sage" /><MetricCard label="Attended seat-hours" value={data.analytics.bookedHours} detail={`${data.analytics.averageDuration}h average duration`} icon={Clock3} tone="blue" /><MetricCard label="Seat-hour utilisation" value={`${data.analytics.utilisation}%`} detail={`${data.analytics.reportingDays} bookable days measured`} icon={Activity} tone="amber" /><MetricCard label="Peak daily bookings" value={data.analytics.peakDailyBookings} detail="Highest day in the reporting window" icon={TrendingUp} tone="coral" /><MetricCard label="No-show rate" value={`${data.analytics.noShowRate}%`} detail="Of completed attendance outcomes" icon={UserRoundSearch} tone="amber" /><MetricCard label="Cancellation rate" value={`${data.analytics.cancellationRate}%`} detail="Of all booking records" icon={X} tone="blue" /><MetricCard label="Most-used zone" value={data.analytics.mostUsedZone} detail="By booking count" icon={MapPin} tone="sage" /></section>
     <section className="analytics-grid"><article className="panel chart-card wide-chart"><div className="panel-heading"><div><p className="eyebrow">Demand shape</p><h3>Bookings by hour</h3></div><Tag tone="neutral">{data.location.name}</Tag></div>{hasData ? <div className="line-chart" role="img" aria-label={`Hourly booking usage. Peak is ${Math.max(...data.analytics.hourly.map((item) => item.bookings))} bookings.`}><div className="chart-gridlines"><i /><i /><i /><i /></div><div className="line-bars">{data.analytics.hourly.map((item) => <div key={item.hour} className="line-point"><i className={item.bookings ? undefined : "zero-bar"} style={{ height: item.bookings ? `${(item.bookings / maxHourly) * 88}%` : 0 }}><span>{item.bookings}</span></i><small>{timeLabel(item.hour).replace(" ", "")}</small></div>)}</div></div> : noAnalytics}</article>
       <article className="panel chart-card"><div className="panel-heading"><div><p className="eyebrow">Weekly rhythm</p><h3>Day of week</h3></div></div>{hasData ? <div className="bar-chart" role="img" aria-label="Bookings by weekday">{data.analytics.weekdays.map((item) => <div key={item.day}><span>{item.bookings}</span><i className={item.bookings ? undefined : "zero-bar"} style={{ height: item.bookings ? `${(item.bookings / maxWeekday) * 100}%` : 0 }} /><small>{item.day}</small></div>)}</div> : noAnalytics}</article>
       <article className="panel chart-card"><div className="panel-heading"><div><p className="eyebrow">Capacity</p><h3>Zone utilisation</h3></div></div>{data.analytics.zoneUtilisation.length ? <div className="zone-donuts">{data.analytics.zoneUtilisation.slice(0, 4).map((zone) => <div key={zone.zone}><span className="mini-donut" style={{ "--value": `${zone.share * 3.6}deg` } as React.CSSProperties}><i>{zone.share}%</i></span><span><strong>{zone.zone}</strong><small>{zone.bookings} bookings</small></span></div>)}</div> : noAnalytics}</article>
       <article className="panel chart-card trend-card"><div className="panel-heading"><div><p className="eyebrow">Recent trend</p><h3>14-day booking demand</h3></div><span className="trend-positive"><TrendingUp size={14} /> Live ledger</span></div>{hasData ? <div className="trend-chart" role="img" aria-label="Booking demand for the last 14 days">{data.analytics.trend.map((item) => <div key={item.date}><i className={item.bookings ? undefined : "zero-bar"} style={{ height: item.bookings ? `${(item.bookings / maxTrend) * 100}%` : 0 }} title={`${readableDate(item.date)}: ${item.bookings} bookings`} /><small>{new Date(`${item.date}T12:00:00`).getDate()}</small></div>)}</div> : noAnalytics}</article>
       <article className="panel chart-card ranking-card"><div className="panel-heading"><div><p className="eyebrow">Seat ranking</p><h3>Most used seats</h3></div></div>{data.analytics.seatRanking.length ? <div className="ranking-list">{data.analytics.seatRanking.slice(0, 6).map((seat, index) => <div key={seat.label}><span className="rank">{index + 1}</span><span><strong>{seat.label}</strong><small>{seat.zone}</small></span><b>{seat.bookings}</b></div>)}</div> : noAnalytics}</article>
+      <article className="panel chart-card ranking-card"><div className="panel-heading"><div><p className="eyebrow">Teams</p><h3>Department demand</h3></div></div>{data.analytics.departmentUsage.length ? <div className="ranking-list">{data.analytics.departmentUsage.slice(0, 6).map((department, index) => <div key={department.department}><span className="rank">{index + 1}</span><span><strong>{department.department}</strong><small>Bookings in the last 90 days</small></span><b>{department.bookings}</b></div>)}</div> : noAnalytics}</article>
     </section>
-    <details className="panel accessible-data"><summary>View accessible chart data</summary><div className="responsive-table"><table><thead><tr><th>Hour</th><th>Bookings</th></tr></thead><tbody>{data.analytics.hourly.map((item) => <tr key={item.hour}><td>{timeLabel(item.hour)}</td><td>{item.bookings}</td></tr>)}</tbody></table></div></details>
+    <details className="panel accessible-data"><summary>View accessible chart data</summary><div className="accessible-table-grid"><div className="responsive-table"><table><caption>Bookings by hour</caption><thead><tr><th>Hour</th><th>Bookings</th></tr></thead><tbody>{data.analytics.hourly.map((item) => <tr key={item.hour}><td>{timeLabel(item.hour)}</td><td>{item.bookings}</td></tr>)}</tbody></table></div><div className="responsive-table"><table><caption>Bookings by day</caption><thead><tr><th>Day</th><th>Bookings</th></tr></thead><tbody>{data.analytics.weekdays.map((item) => <tr key={item.day}><td>{item.day}</td><td>{item.bookings}</td></tr>)}</tbody></table></div><div className="responsive-table"><table><caption>Zone usage</caption><thead><tr><th>Zone</th><th>Bookings</th><th>Share</th></tr></thead><tbody>{data.analytics.zoneUtilisation.map((item) => <tr key={item.zone}><td>{item.zone}</td><td>{item.bookings}</td><td>{item.share}%</td></tr>)}</tbody></table></div><div className="responsive-table"><table><caption>Recent booking demand</caption><thead><tr><th>Date</th><th>Bookings</th></tr></thead><tbody>{data.analytics.trend.map((item) => <tr key={item.date}><td>{readableDate(item.date)}</td><td>{item.bookings}</td></tr>)}</tbody></table></div></div></details>
   </div>;
 }
 
-function PolicyView({ data, runAction }: { data: AppData; runAction: (body: object) => Promise<void> }) {
+function PolicyView({ data, runAction }: { data: AppData; runAction: (body: object) => Promise<boolean> }) {
   const [form, setForm] = useState({ maxDaysAdvance: data.policy.maxDaysAdvance, maxActiveBookings: data.policy.maxActiveBookings, cancellationDeadlineHours: data.policy.cancellationDeadlineHours, allowWeekends: Boolean(data.policy.allowWeekends) });
   const [pending, setPending] = useState(false);
   async function submit(event: FormEvent) { event.preventDefault(); setPending(true); await runAction({ action: "policy.update", ...form }).finally(() => setPending(false)); }
@@ -578,7 +662,7 @@ function PolicyView({ data, runAction }: { data: AppData; runAction: (body: obje
 function AuditView({ data }: { data: AppData }) {
   const [query, setQuery] = useState("");
   const rows = data.audit.filter((item) => `${item.actingUser} ${item.affectedUser} ${item.action} ${item.entityType} ${item.reason}`.toLowerCase().includes(query.toLowerCase()));
-  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Security & compliance</p><h2>Audit log</h2><p>Immutable records of booking, identity, policy and workplace changes.</p></div><Tag tone="blue"><LockKeyhole size={14} />Read only</Tag></section><section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Actor, action, entity or reason" /></div></div><div className="audit-list">{rows.map((item) => <article key={item.id}><span className="audit-icon"><Activity size={15} /></span><div><div><strong>{item.actingUser}</strong><Tag tone="neutral">{item.action.replaceAll(".", " ")}</Tag></div><p>{item.entityType} <code>{item.entityId.slice(0, 18)}</code>{item.affectedUser ? ` · affected ${item.affectedUser}` : ""}</p>{item.reason && <small>Reason: {item.reason}</small>}</div><time>{readableDateTime(item.createdAt)}</time></article>)}</div>{!rows.length && <EmptyState icon={Activity} title="No audit records match" copy="Try a broader search." />}</section></div>;
+  return <div className="page-stack"><section className="page-intro"><div><p className="eyebrow">Security & compliance</p><h2>Audit log</h2><p>Immutable records of booking, identity, policy and workplace changes.</p></div><Tag tone="blue"><LockKeyhole size={14} />Read only</Tag></section><section className="panel data-panel"><div className="table-toolbar"><div className="table-search wide-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Actor, action, entity or reason" aria-label="Search the audit log" /></div></div><div className="audit-list">{rows.map((item) => <article key={item.id}><span className="audit-icon"><Activity size={15} /></span><div><div><strong>{item.actingUser}</strong><Tag tone="neutral">{item.action.replaceAll(".", " ")}</Tag></div><p>{item.entityType} <code>{item.entityId.slice(0, 18)}</code>{item.affectedUser ? ` · affected ${item.affectedUser}` : ""}</p>{item.reason && <small>Reason: {item.reason}</small>}</div><time>{readableDateTime(item.createdAt)}</time></article>)}</div>{!rows.length && <EmptyState icon={Activity} title="No audit records match" copy="Try a broader search." />}</section></div>;
 }
 
 export default function SeatSpaceApp() {
@@ -592,12 +676,14 @@ export default function SeatSpaceApp() {
   const [bookingFor, setBookingFor] = useState("");
   const [adminBookingMode, setAdminBookingMode] = useState(false);
   const [dialog, setDialog] = useState<{ seat: Seat; editing?: Booking } | null>(null);
+  const [reasonRequest, setReasonRequest] = useState<ReasonRequest | null>(null);
   const [pendingBooking, setPendingBooking] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [globalSearch, setGlobalSearch] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadController = useRef<AbortController | null>(null);
 
   function periodValues(id = periodId, custom = customHours) {
     return id === "custom" ? { start: custom[0], end: custom[1] } : PERIODS[id].start !== undefined ? PERIODS[id] : PERIODS.full;
@@ -605,12 +691,17 @@ export default function SeatSpaceApp() {
 
   async function load(date = selectedDate, period = periodValues(), quiet = false) {
     if (!quiet && phase === "ready") setPhase("loading");
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     try {
-      const result = await api<AppData>(`/api/bootstrap?date=${encodeURIComponent(date)}&start=${period.start}&end=${period.end}`);
+      const result = await api<AppData>(`/api/bootstrap?date=${encodeURIComponent(date)}&start=${period.start}&end=${period.end}`, { signal: controller.signal });
+      if (controller.signal.aborted || loadController.current !== controller) return null;
       setData(result); setPhase("ready");
       if (result.viewer.role !== "admin" || !bookingFor || !result.people.some((person) => person.id === bookingFor)) setBookingFor(result.viewer.id);
       return result;
     } catch (error) {
+      if (controller.signal.aborted || loadController.current !== controller || (error instanceof DOMException && error.name === "AbortError")) return null;
       const message = error instanceof Error ? error.message : "";
       if (message.toLowerCase().includes("authentication")) { setData(null); setPhase("login"); }
       else { showToast(message || "SeatSpace could not load.", "error"); setPhase(data ? "ready" : "login"); }
@@ -624,6 +715,7 @@ export default function SeatSpaceApp() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setTheme(savedTheme); document.documentElement.dataset.theme = savedTheme;
     load(selectedDate, PERIODS.full);
+    return () => loadController.current?.abort();
     // Initial session probe only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -648,13 +740,14 @@ export default function SeatSpaceApp() {
   }
 
   async function logout() {
+    loadController.current?.abort();
     await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     setData(null); setPhase("login"); setView("dashboard");
   }
 
   async function runAction(body: object) {
-    try { const result = await api<{ message: string }>("/api/actions", { method: "POST", body: JSON.stringify(body) }); showToast(result.message); await load(selectedDate, periodValues(), true); }
-    catch (error) { showToast(error instanceof Error ? error.message : "Action failed.", "error"); }
+    try { const result = await api<{ message: string }>("/api/actions", { method: "POST", body: JSON.stringify(body) }); showToast(result.message); await load(selectedDate, periodValues(), true); return true; }
+    catch (error) { showToast(error instanceof Error ? error.message : "Action failed.", "error"); return false; }
   }
 
   async function confirmBooking(note: string) {
@@ -669,10 +762,11 @@ export default function SeatSpaceApp() {
     finally { setPendingBooking(false); }
   }
 
-  async function cancelBooking(booking: Booking) {
-    if (!window.confirm(`Cancel ${booking.seatLabel} on ${readableDate(booking.bookingDate)}? The seat will be released immediately.`)) return;
-    try { const result = await api<{ message: string }>("/api/bookings", { method: "DELETE", body: JSON.stringify({ id: booking.id, reason: data?.viewer.id === booking.userId ? "Cancelled by employee" : "Cancelled by administrator" }) }); showToast(result.message); await load(selectedDate, periodValues(), true); }
-    catch (error) { showToast(error instanceof Error ? error.message : "Cancellation failed.", "error"); }
+  function cancelBooking(booking: Booking) {
+    setReasonRequest({ title: `Cancel ${booking.seatLabel}`, description: `${readableDate(booking.bookingDate)} · ${booking.period}. The seat will be released immediately, subject to the cancellation deadline.`, label: "Reason for cancellation", placeholder: "Plans changed, booking error, or administrator action", confirmLabel: "Cancel booking", submit: async (reason) => {
+      try { const result = await api<{ message: string }>("/api/bookings", { method: "DELETE", body: JSON.stringify({ id: booking.id, reason }) }); showToast(result.message); await load(selectedDate, periodValues(), true); return true; }
+      catch (error) { showToast(error instanceof Error ? error.message : "Cancellation failed.", "error"); return false; }
+    } });
   }
 
   function modifyBooking(booking: Booking) {
@@ -699,20 +793,21 @@ export default function SeatSpaceApp() {
   const titles: Record<View, string> = { dashboard: "Dashboard", map: adminBookingMode ? "Book for employee" : "Floor map", bookings: "My bookings", colleagues: "Colleagues", notifications: "Notifications", "admin-overview": "Admin overview", "admin-bookings": "All bookings", "admin-seats": "Seat management", "admin-people": "People & roles", analytics: "Analytics", policies: "Booking policies", audit: "Audit log" };
   let content: ReactNode;
   if (view === "dashboard") content = <Dashboard data={data} setView={setView} selectSeat={setSelectedSeatId} />;
-  else if (view === "map") content = <FloorMap data={data} selectedSeatId={selectedSeatId} setSelectedSeatId={setSelectedSeatId} openBooking={(seat, editing) => setDialog({ seat, editing })} toggleFavourite={(seat) => runAction({ action: "favourite.toggle", seatId: seat.id }).catch(() => undefined)} reportSeat={(seat) => { const description = window.prompt(`Describe the issue with ${seat.label}:`); if (description?.trim()) runAction({ action: "maintenance.report", seatId: seat.id, description }).catch(() => undefined); }} selectedDate={selectedDate} setSelectedDate={setSelectedDate} periodId={periodId} setPeriodId={setPeriodId} customHours={customHours} setCustomHours={setCustomHours} bookingFor={bookingFor} setBookingFor={setBookingFor} adminMode={adminBookingMode} />;
+  else if (view === "map") content = <FloorMap data={data} selectedSeatId={selectedSeatId} setSelectedSeatId={setSelectedSeatId} openBooking={(seat, editing) => setDialog({ seat, editing })} toggleFavourite={(seat) => { void runAction({ action: "favourite.toggle", seatId: seat.id }); }} reportSeat={(seat) => setReasonRequest({ title: `Report a problem with ${seat.label}`, description: "Tell the workplace team what needs attention. This does not automatically take the seat offline.", label: "Problem description", placeholder: "For example: the monitor has no power", confirmLabel: "Submit report", minLength: 5, submit: (description) => runAction({ action: "maintenance.report", seatId: seat.id, description }) })} selectedDate={selectedDate} setSelectedDate={setSelectedDate} periodId={periodId} setPeriodId={setPeriodId} customHours={customHours} setCustomHours={setCustomHours} bookingFor={bookingFor} setBookingFor={setBookingFor} adminMode={adminBookingMode} />;
   else if (view === "bookings") content = <MyBookings data={data} setView={setView} modify={modifyBooking} cancel={cancelBooking} />;
   else if (view === "colleagues") content = <Colleagues data={data} selectedDate={selectedDate} setSelectedDate={setSelectedDate} showOnMap={showPersonOnMap} />;
   else if (view === "notifications") content = <Notifications data={data} markRead={() => runAction({ action: "notifications.read" }).catch(() => undefined)} />;
   else if (view === "admin-overview") content = <AdminOverview data={data} setView={setView} startAdminBooking={startAdminBooking} />;
-  else if (view === "admin-bookings") content = <AdminBookings data={data} cancel={cancelBooking} startAdminBooking={startAdminBooking} />;
-  else if (view === "admin-seats") content = <SeatManagement data={data} runAction={runAction} setSelectedSeatId={setSelectedSeatId} setView={setView} />;
-  else if (view === "admin-people") content = <PeopleAdmin data={data} runAction={runAction} />;
+  else if (view === "admin-bookings") content = <AdminBookings data={data} cancel={cancelBooking} startAdminBooking={startAdminBooking} runAction={runAction} requestReason={setReasonRequest} />;
+  else if (view === "admin-seats") content = <SeatManagement data={data} runAction={runAction} requestReason={setReasonRequest} setSelectedSeatId={setSelectedSeatId} setView={setView} />;
+  else if (view === "admin-people") content = <PeopleAdmin data={data} runAction={runAction} requestReason={setReasonRequest} />;
   else if (view === "analytics") content = <AnalyticsView data={data} />;
   else if (view === "policies") content = <PolicyView data={data} runAction={runAction} />;
   else content = <AuditView data={data} />;
 
   return <div className="app-shell"><Sidebar view={view} setView={(next) => { setView(next); if (next !== "map") setAdminBookingMode(false); }} data={data} open={mobileNav} close={() => setMobileNav(false)} logout={logout} /><div className="app-main"><Topbar title={titles[view]} data={data} onMenu={() => setMobileNav(true)} theme={theme} toggleTheme={toggleTheme} globalSearch={globalSearch} setGlobalSearch={setGlobalSearch} openNotifications={() => setView("notifications")} navigateToPerson={(person) => { if (person.booking?.seatId) showPersonOnMap(person); else { setView("colleagues"); showToast(`${person.name} has no visible booking for this period.`, "error"); } }} /><main className="page-content">{content}</main></div>
     {dialog && <BookingDialog data={data} seat={dialog.seat} bookingFor={bookingFor} date={selectedDate} periodId={periodId} customHours={customHours} editing={dialog.editing} close={() => setDialog(null)} confirm={confirmBooking} pending={pendingBooking} />}
+    {reasonRequest && <ReasonDialog request={reasonRequest} close={() => setReasonRequest(null)} />}
     {toast && <div className={`toast toast-${toast.tone}`} role="status">{toast.tone === "success" ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}<span>{toast.message}</span><button onClick={() => setToast(null)} aria-label="Dismiss"><X size={15} /></button></div>}
   </div>;
 }
